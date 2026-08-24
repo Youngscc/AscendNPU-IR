@@ -147,6 +147,11 @@ def MarkMultiBuffer : Pass<"hivm-mark-multi-buffer", "func::FuncOp"> {
                           "only vector for mix auto multi buffer"),
                clEnumValN(MultiBufferStrategy::CUBE_NO_L0C, "no-l0c",
                           "Disable l0c for mix auto multi buffer"))}]>,
+    Option<"localMultiBufferNum", "set-local-multibuffer", "unsigned",
+           /*default=*/"2",
+           "Override the number of physical versions for ordinary local "
+           "buffers marked automatically. Preload-local buffers retain their "
+           "dedicated value.">,
     Option<"workspaceMultiBufferNum", "set-workspace-multibuffer", "unsigned",
            /*default=*/"4", "Override for multibuffer number for workspace">,
     Option<"disableMultiBufferOnUB",
@@ -278,6 +283,9 @@ def PlanMemory : Pass<"hivm-plan-memory", "ModuleOp"> {
     Option<"enableMemoryDisplay", "enable-memory-display", "bool",
            /*default=*/"false",
            "Enable memory display, default : false">,
+    Option<"enablePrintMemoryAllocatedSize", "enable-print-memory-allocated-size", "bool",
+           /*default=*/"false",
+           "Enable print memory allocated size, default : false">,
     Option<"restrictInplaceAsISA", "restrict-inplace-as-isa", "bool",
            /*default=*/"false",
            "restrict memory inplace as isa, default : false">,

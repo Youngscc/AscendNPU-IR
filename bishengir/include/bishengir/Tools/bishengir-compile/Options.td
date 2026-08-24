@@ -578,12 +578,24 @@ def EnableHIVMInjectBlockAllSync : HIVMOptimizationControlOptions<
 >;
 
 def SetWorkspaceMultibuffer : HIVMOptimizationControlOptions<
-  "Override number of multibuffers for workspace. "
+  "Override number of physical multibuffers for CV workspace. "
   "TableGen/CLI default is 4 (A3); Ascend950/RegBase applies 2 "
   "(double-buffer) when this flag is not explicitly set.",
   "unsigned",
   "4"
 >;
+
+def SetLocalMultibuffer : HIVMOptimizationControlOptions<
+  "Override number of automatically marked ordinary local multibuffers, "
+  "defaults to 2. Preload-local multibuffers retain their dedicated value.",
+  "unsigned",
+  "2"
+> {
+  // HFusion uses the same value when estimating the buffer pressure that
+  // drives its auto-schedule tiling. HIVM consumes it when materializing the
+  // ordinary local multi-buffer marks.
+  let passGroup = ["HFUSION", "HIVM"];
+}
 
 def EnableHIVMGlobalWorkspaceReuse : HIVMOptimizationControlOptions<
   "Enable global workspace reuse.",
