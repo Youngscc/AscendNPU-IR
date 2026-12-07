@@ -150,6 +150,7 @@ public:
         &enableSanitizer,
         &enableDebugVariables,
         &enableMemoryDisplay,
+        &enablePrintMemoryAllocatedSize,
         &enableStaticBarePtr,
         &enableTritonKernelCompile,
         &enableSimtVFSubTiling,
@@ -160,6 +161,7 @@ public:
     };
 
     SmallVector<Pass::Option<unsigned> *> sharedWithHIVMCompileUnsigned = {
+        &setLocalMultibuffer,
         &setWorkspaceMultibuffer,
         &tileMixVectorLoop,
         &tileMixCubeLoop,

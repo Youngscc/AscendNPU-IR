@@ -219,7 +219,7 @@ static bool isMarked(Operation *op) {
 }
 
 static void mark(mlir::Operation *op, PatternRewriter &rewriter,
-                 unsigned numBuffer = 2, bool isPreload = false) {
+                 unsigned numBuffer, bool isPreload = false) {
   // result of allocOp or memref_ext::AllocWorkspaceOp
   auto mem = op->getResult(0);
 
@@ -412,8 +412,9 @@ template <typename CopyOpType>
 struct MarkMultiBuffer : public OpRewritePattern<CopyOpType> {
   using OpRewritePattern<CopyOpType>::OpRewritePattern;
 
-  explicit MarkMultiBuffer(MLIRContext *ctx)
-      : OpRewritePattern<CopyOpType>(ctx) {}
+  explicit MarkMultiBuffer(MLIRContext *ctx, unsigned localMultiBufferNum)
+      : OpRewritePattern<CopyOpType>(ctx),
+        localMultiBufferNum(localMultiBufferNum) {}
 
   LogicalResult matchAndRewrite(CopyOpType copyLikeOp,
                                 PatternRewriter &rewriter) const override {
@@ -446,7 +447,7 @@ struct MarkMultiBuffer : public OpRewritePattern<CopyOpType> {
       }
 
       // Do mark operations
-      mark(allocOp, rewriter);
+      mark(allocOp, rewriter, localMultiBufferNum);
       return success();
     };
 
@@ -474,6 +475,9 @@ struct MarkMultiBuffer : public OpRewritePattern<CopyOpType> {
 
     return failure();
   }
+
+private:
+  unsigned localMultiBufferNum;
 };
 
 // For workspace scene, it's distinct from marking ub multiple buffer that here
@@ -533,47 +537,58 @@ void MarkMultiBufferPass::runOnOperation() {
 
     return;
   }
+  if (localMultiBufferNum < 1) {
+    getOperation().emitError(
+        "ordinary local multibuffer count must be at least 1");
+    signalPassFailure();
+    return;
+  }
   if (hacc::utils::isHost(funcOp))
     return;
-
-  RewritePatternSet patterns(&getContext());
 
   auto funcCoreType = queryFuncCoreType(funcOp);
   const bool isMixFuncCore =
       funcCoreType.has_value() &&
       (funcCoreType.value() == TFuncCoreType::MIX ||
        funcOp->getAttrOfType<UnitAttr>(hivm::TPartOfMixAttr::name));
-  patterns.insert<MarkScopeTightlyMultiBuffer>(patterns.getContext());
-  patterns.insert<MarkScopeMultiBuffer>(patterns.getContext());
-  // Per-buffer fine-grained gates (used by BiShengIRCompileMain's compile-
-  // time fallback to surgically turn off the multi-buffer of just the
-  // overflowing address space):
-  //   ND2NZ   -> L1 (cbuf)         -> disableMultiBufferOnL1
-  //   Fixpipe -> L0C (cube acc)    -> disableMultiBufferOnL0C
-  //   Load    -> UB (Vector ingress)\
-  //   Store   -> UB (Vector egress) -> disableMultiBufferOnUB
-  // These AND-combine with the existing coarse Mix-core gates
-  // (limitMixAutoMultiBufferBuffer == ONLY_VECTOR/ONLY_CUBE) and with
-  // limitAutoMultiBufferOfLocalBuffer == CUBE_NO_L0C: any single switch can
-  // disable a given group; we never re-enable.
+  // Mark preload-local buffers first so the ordinary Load/Store patterns
+  // cannot claim the same allocation with localMultiBufferNum. Preload-local
+  // buffers have their own fixed count and are deliberately independent from
+  // the ordinary local multibuffer option.
+  RewritePatternSet preloadPatterns(&getContext());
+  preloadPatterns.insert<MarkScopeTightlyMultiBuffer>(
+      preloadPatterns.getContext());
+  preloadPatterns.insert<MarkScopeMultiBuffer>(preloadPatterns.getContext());
+  if (failed(applyPatternsGreedily(funcOp, std::move(preloadPatterns)))) {
+    signalPassFailure();
+    return;
+  }
+
+  RewritePatternSet patterns(&getContext());
+  // Per-buffer fine-grained gates are used by compile-time fallback to turn
+  // off multibuffering only for the overflowing address space. They combine
+  // with the existing coarse MIX-core strategy gates.
   const bool allowCubeGroup =
       !isMixFuncCore ||
       !(limitMixAutoMultiBufferBuffer == MultiBufferStrategy::ONLY_VECTOR);
   if (allowCubeGroup) {
     if (!disableMultiBufferOnL1)
-      patterns.insert<MarkMultiBuffer<hivm::ND2NZOp>>(patterns.getContext());
+      patterns.insert<MarkMultiBuffer<hivm::ND2NZOp>>(
+          patterns.getContext(), localMultiBufferNum);
     // TODO: DN2NZ
     if (limitAutoMultiBufferOfLocalBuffer != MultiBufferStrategy::CUBE_NO_L0C &&
         !disableMultiBufferOnL0C) {
-      patterns.insert<MarkMultiBuffer<hivm::FixpipeOp>>(patterns.getContext());
+      patterns.insert<MarkMultiBuffer<hivm::FixpipeOp>>(
+          patterns.getContext(), localMultiBufferNum);
     }
   }
   const bool allowVectorGroup =
       !isMixFuncCore ||
       !(limitMixAutoMultiBufferBuffer == MultiBufferStrategy::ONLY_CUBE);
   if (allowVectorGroup && !disableMultiBufferOnUB) {
-    patterns.insert<MarkMultiBuffer<hivm::LoadOp>>(patterns.getContext());
-    patterns.insert<MarkMultiBuffer<hivm::StoreOp>>(patterns.getContext());
+    patterns.insert<MarkMultiBuffer<hivm::LoadOp>,
+                    MarkMultiBuffer<hivm::StoreOp>>(
+        patterns.getContext(), localMultiBufferNum);
   }
 
   if (!limitAutoMultiBufferOnlyForLocalBuffer && isMixFuncCore)

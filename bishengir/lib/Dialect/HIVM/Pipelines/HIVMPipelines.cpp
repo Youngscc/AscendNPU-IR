@@ -20,6 +20,7 @@
 #include "bishengir/Dialect/Annotation/Transforms/Passes.h"
 #include "bishengir/Dialect/Arith/Transforms/Passes.h"
 #include "bishengir/Dialect/HFusion/IR/HFusion.h"
+#include "bishengir/Dialect/HFusion/Transforms/Passes.h"
 #include "bishengir/Dialect/HIVM/IR/HIVM.h"
 #include "bishengir/Dialect/HIVM/Pipelines/Passes.h"
 #include "bishengir/Dialect/HIVM/Transforms/Passes.h"
@@ -128,6 +129,14 @@ bufferizationPipeline(OpPassManager &pm,
     pm.nest<func::FuncOp>().addPass(createCloneTensorEmptyPass());
     pm.nest<func::FuncOp>().addPass(createSinkOpToConsumerInLoopPass());
   }
+  // Keep the public merge-level semantics identical on the mem-based and
+  // regbase pipelines: level 1 merges tensor VFs before bufferization, level
+  // 2 merges their bufferized form afterwards, and level 0 adds neither pass.
+  if (hivmPipelineOptions.enableVfMergeLevel == 1) {
+    MergeVecScopeOptions options;
+    options.mergeLevel = 1;
+    pm.addPass(hfusion::createMergeVecScopePass(options));
+  }
   // TODO: support process toTensorOp in one-shot-bufferize.
   // Expose memref-level writes (e.g., hivm.hir.load) to tensor-level analysis
   // by replacing to_tensor writable with hivm.hir.copy
@@ -156,6 +165,11 @@ bufferizationPipeline(OpPassManager &pm,
   // resolveConflicts) can expose conflicts that were previously masked.
   pm.addPass(hivm::createTensorCopyInsertionPass(oneShotOptions));
   pm.addPass(bufferization::createOneShotBufferizePass(oneShotOptions));
+  if (hivmPipelineOptions.enableVfMergeLevel == 2) {
+    MergeVecScopeOptions options;
+    options.mergeLevel = 2;
+    pm.addPass(hfusion::createMergeVecScopePass(options));
+  }
   canonicalizationHIVMPipeline(pm);
   if (hivmPipelineOptions.enableTritonKernelCompile) {
     // For triton kernels, bufferization will generate `memref.copy` ops,
@@ -280,6 +294,8 @@ static void hivmPreBufferizationOptimizationPipeline(
         hivmPipelineOptions.limitAutoMultiBufferOfLocalBuffer;
     multiBufferOptions.limitMixAutoMultiBufferBuffer =
         hivmPipelineOptions.limitAutoMultiBufferBuffer;
+    multiBufferOptions.localMultiBufferNum =
+        hivmPipelineOptions.setLocalMultibuffer;
     multiBufferOptions.workspaceMultiBufferNum =
         hivmPipelineOptions.setWorkspaceMultibuffer;
     multiBufferOptions.enablePreload = hivmPipelineOptions.enablePreload;
@@ -484,12 +500,16 @@ static void hivmPostBufferizationOptimizationPipeline(
       hivmPipelineOptions.limitAutoMultiBufferOfLocalBuffer;
   multiBufferOptions.limitMixAutoMultiBufferBuffer =
       hivmPipelineOptions.limitAutoMultiBufferBuffer;
+  multiBufferOptions.localMultiBufferNum =
+      hivmPipelineOptions.setLocalMultibuffer;
   multiBufferOptions.enablePreload = hivmPipelineOptions.enablePreload;
   pm.nest<func::FuncOp>().addPass(
       createMarkMultiBufferPass(multiBufferOptions));
   PlanMemoryOptions planMemoryOption;
   planMemoryOption.enableMemoryDisplay =
       hivmPipelineOptions.enableMemoryDisplay;
+  planMemoryOption.enablePrintMemoryAllocatedSize =
+      hivmPipelineOptions.enablePrintMemoryAllocatedSize;
   planMemoryOption.disableTightlyCoupledBufferReuse =
       hivmPipelineOptions.disableTightlyCoupledBufferReuse;
   planMemoryOption.planMemoryStrategy = hivmPipelineOptions.planMemoryStrategy;
